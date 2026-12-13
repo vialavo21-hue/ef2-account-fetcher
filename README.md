@@ -37,7 +37,8 @@ The game fills its data lazily, so each piece is captured the first time you ope
 5. **Guild Raid -> emblem / rune screen** (only needed if you want the runes in the export)
 6. The **hero bulk-level popup** (x1000 / x100 / x10 / x1), if the "max-level cap" row stays unticked
 
-The plugin's panel shows a checklist and ticks each piece as it is captured.
+The plugin's panel shows a checklist and ticks each piece as it is captured. Drag the panel by its title;
+the **-** button at its top right minimizes it to the title bar (**+** opens it again).
 
 ## Export
 

@@ -986,6 +986,9 @@ function installOverlay(state, dumpJson) {
         I + " .ade-btn{display:block;width:100%;box-sizing:border-box;margin-top:8px;padding:8px 10px;border:1px solid rgba(255,255,255,.22);border-radius:7px;background:#5a3a7a;color:#fff;font:inherit;font-weight:600;cursor:pointer}",
         I + " .ade-btn:hover{filter:brightness(1.15)}",
         I + ".ade-collapsed > :not(.ade-title){display:none!important}",
+        I + ".ade-collapsed .ade-title{margin-bottom:0}",
+        I + " .ade-collapse-btn{float:right;width:20px;height:18px;padding:0;border:1px solid rgba(255,255,255,.22);border-radius:4px;background:rgba(255,255,255,.08);color:#e6d8f0;font:inherit;font-weight:700;line-height:15px;cursor:pointer}",
+        I + " .ade-collapse-btn:hover{background:rgba(255,255,255,.18)}",
         I + " .ade-src{margin-top:6px;font-size:10.5px;color:#a796b8;text-align:center;word-break:break-all}",
         I + " .ade-src a{color:#cbb6e6}"
     ].join("");
@@ -994,8 +997,12 @@ function installOverlay(state, dumpJson) {
     var node = document.createElement("div");
     node.id = OVERLAY_ID;
     node.setAttribute("data-ef-plugin-overlay", PLUGIN_ID);
+    // 2026-12-13: the panel drags itself by its title (below), so the runtime's whole-panel drag is switched off. That
+    // generic drag grabbed every press that was not on a real button, so the old <span> "-" never got its click and
+    // the panel could not be minimized.
+    node.setAttribute("data-ef-plugin-overlay-drag-managed", "true");
     node.innerHTML =
-        '<div class="ade-title">Account Fetcher <span style="float:right;cursor:pointer" class="ade-collapse-btn">-</span></div>' +
+        '<div class="ade-title">Account Fetcher <button type="button" class="ade-collapse-btn" title="Minimize">-</button></div>' +
         '<div class="ade-row" data-key="unitDataManager"><span class="ade-ic">\u25CB</span><span class="ade-lb">Heroes (open Hero screen)</span></div>' +
         '<div class="ade-row" data-key="treasureDataManager"><span class="ade-ic">\u25CB</span><span class="ade-lb">Relics (open Relic screen)</span></div>' +
         '<div class="ade-row" data-key="petDataManager"><span class="ade-ic">\u25CB</span><span class="ade-lb">Pets (open Pet screen)</span></div>' +
@@ -1030,6 +1037,13 @@ function installOverlay(state, dumpJson) {
         }
         if (localStorage.getItem(COLLAPSED_KEY) === "1") { node.classList.add("ade-collapsed"); }
     } catch (e) {}
+    function syncCollapseBtn() {
+        var btn = node.querySelector(".ade-collapse-btn");
+        var collapsed = node.classList.contains("ade-collapsed");
+        btn.textContent = collapsed ? "+" : "-";
+        btn.title = collapsed ? "Expand" : "Minimize";
+    }
+    syncCollapseBtn();
 
     var titleEl = node.querySelector(".ade-title");
     var dragState = null;
@@ -1062,6 +1076,7 @@ function installOverlay(state, dumpJson) {
     node.querySelector(".ade-collapse-btn").addEventListener("click", function (e) {
         e.stopPropagation();
         node.classList.toggle("ade-collapsed");
+        syncCollapseBtn();
         try { localStorage.setItem(COLLAPSED_KEY, node.classList.contains("ade-collapsed") ? "1" : "0"); } catch (err) {}
     });
 
