@@ -1,4 +1,4 @@
-# Account Fetcher (shareable copy, 2026-11-09)
+# Account Fetcher (shareable copy, 2026-12-21)
 
 For **raid & push** planning: one export carries everything both need.
 
@@ -72,3 +72,15 @@ Console alternative: `__EF_ACCOUNT_FETCHER__.dumpJson()` downloads the same file
 ## Raid section (2026-11-09)
 
 The export also carries `raid`: the raid pet the game applies, the game's own ascend points per unit line (couple-pet bonus included) and which tribes have their awakening pet at 5 stars (that unlocks the last soldier tier). Nothing extra to open for it.
+
+## Max wave and Conquest (2026-12-21)
+
+* `maxWave` now comes from your own newest account record (`maxWaveSource: "account"`), so it also follows a
+  drop in max wave. Before, an old leaderboard row could show a wave you no longer had.
+* New `conquest`: the Conquest (정복) bonuses on their own -- `buffs` (every bonus code, battle stats
+  included), `gameplay` (the part inside `gameplayTotals`), `pieces` (shards per castle), `claimed` (race
+  rewards claimed) and `spiritClaimed`. Quest codes multiply across castles and are stored as
+  `(product - 1) * 100`, so 600 means x7. `null` on a game version without Conquest.
+* New `gameplayBySource`: every bonus source's share of each gameplay code, e.g. `pet`, `HeroUniqueSkill`,
+  `profileFrame`, `coupleCastle` (= Conquest). Pet couple bonuses from Barracks copies are added by the game
+  on top and are not a source, so the sources can sum to less than `gameplayTotals`.

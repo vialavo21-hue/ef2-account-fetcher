@@ -267,6 +267,47 @@ function buildProfileFramesExport(state) {
     return out;
 }
 
+// NEW 2026-12-21 (live 1.19.30+): Conquest (정복, the Labyrinth mode). The game registers ONE BuffManager source for it,
+// `CoupleCastleBuffSource` (sourceId "coupleCastle"), whose `buffs` = every collected castle's star skills at its current
+// star (quest codes multiply across castles, stored as (product - 1) * 100) PLUS the claimed race rewards. It is summed
+// into `gameplayTotals` like any other source, so this block only splits the Conquest part out. Read, never asked for:
+//   buffs     the source's own map, gameplay AND combat codes (e.g. "pluslv", "H_ATK_U"), as the game holds it
+//   gameplay  BuffManager `perSourceGameplay.get("coupleCastle")`: the part inside gameplayTotals, by code
+//   pieces    castle shards per castle id; claimed: the claimed race rewards; spiritClaimed: Soul Rest reward count
+// null = the source is not registered (pre-Conquest build) or BuffManager not captured.
+function buildConquestExport(buffManager) {
+    var src = null;
+    try { src = (buffManager && buffManager.sources) ? buffManager.sources.get("coupleCastle") : null; } catch (e) {}
+    if (!src) { return null; }
+    var out = { buffs: null, gameplay: null, pieces: null, claimed: null, spiritClaimed: null };
+    try { out.buffs = plainCopy(src.buffs); } catch (e) {}
+    try {
+        var codes = buffManager.perSourceGameplay.get("coupleCastle");
+        var g = {};
+        if (codes) { codes.forEach(function (v, k) { if (typeof v === "number" && isFinite(v) && v !== 0) { g[k] = v; } }); }
+        out.gameplay = g;
+    } catch (e) {}
+    try { out.pieces = plainCopy(src.pieces); } catch (e) {}
+    try { out.claimed = plainCopy(src.claimed); } catch (e) {}
+    try { out.spiritClaimed = (src.spiritClaimed === undefined) ? null : plainCopy(src.spiritClaimed); } catch (e) {}
+    return out;
+}
+
+// NEW 2026-12-21: every BuffManager source's part of each gameplay code, {sourceId: {code: value}} (non-zero only).
+// gameplayTotals = the sum of these + the couple-pet Barracks contributions the game adds on top (not a source).
+function buildGameplayBySourceExport(buffManager) {
+    if (!buffManager || !buffManager.perSourceGameplay) { return null; }
+    var out = {};
+    try {
+        buffManager.perSourceGameplay.forEach(function (codes, sid) {
+            var g = {}, any = false;
+            codes.forEach(function (v, k) { if (typeof v === "number" && isFinite(v) && v !== 0) { g[k] = v; any = true; } });
+            if (any) { out[sid] = g; }
+        });
+    } catch (e) { return null; }
+    return out;
+}
+
 function buildGameplayTotalsExport(buffManager) {
     if (!buffManager) { return null; }
     var out = {};
@@ -726,7 +767,7 @@ function buildCapsExport(heroUpgradeManager, unitManager) {
 // `...(item.maxWave, ...)`), so this is read the same way `war-capture`'s network-log style
 // plugins do — passively, via runtime.hooks.onJsonParse, never originating a request of its own
 // (see knowledge/00-working-rules.md's no-originated-network-calls rule; this only ever reads
-// traffic the game already sent). Keeps the HIGHEST value seen, since best-wave is monotonic.
+// traffic the game already sent). The newest own record wins (see isAccountRecord): the wave can go down.
 // **BUG, found 2026-08-29**: this used to keep the HIGHEST `maxWave` seen in any parsed payload,
 // which is wrong the moment a leaderboard or guild roster arrives — those carry OTHER players'
 // best waves. On the reference account it captured **8368** while the account's real max wave is
@@ -743,7 +784,7 @@ function scanForUserRank(value, depth, out) {
     if (depth > 5 || value == null || typeof value !== "object") { return; }
     var ur = value.userRank;
     if (ur && typeof ur === "object" && typeof ur.maxWave === "number") {
-        if (out.maxWave == null || ur.maxWave > out.maxWave) { out.maxWave = ur.maxWave; }
+        out.maxWave = ur.maxWave;   // the newest row: a max wave can go down (2026-12-19)
         if (typeof ur.accuMedal === "number") { out.accuMedal = ur.accuMedal; }
         if (typeof ur.accuWave === "number") { out.accuWave = ur.accuWave; }
         if (ur.userId) { out.userId = ur.userId; }
@@ -767,37 +808,69 @@ function looksLikeOwnUserRecord(value) {
     return false;
 }
 
+// FIX 2026-12-19: the account's own record is the `user` object the game feeds to `UserInfoManager.setUser`, which takes
+// `maxWave` / `accuMedal` / `medal` from every new one. Max wave and total medals CAN go down (an account went from wave
+// 11707 to 111xx), so the newest own record wins, never the highest value. It is the only object that carries the wallet
+// next to the wave; guild members and leaderboard rows (the ranking's `userRank` included) do not.
+function isAccountRecord(value) {
+    return typeof value.maxWave === "number" && isFinite(value.maxWave) && value.maxWave > 0
+        && typeof value.medal === "number" && isFinite(value.medal)
+        && ("gem" in value || "honorCoin" in value || "lastReviveTime" in value);
+}
+
+// out.account = the newest own record of this payload; out.guess = the old heuristic, only used while no own record was seen.
 function scanForMaxWave(value, depth, out) {
     if (depth > 4 || value == null || typeof value !== "object") { return; }
-    if (typeof value.maxWave === "number" && isFinite(value.maxWave) && value.maxWave > 0
-        && looksLikeOwnUserRecord(value)) {
-        if (out.maxWave == null || value.maxWave > out.maxWave) { out.maxWave = value.maxWave; }
-        // The same record carries the medal WALLET, which the export never had. Medals already
-        // spent are recoverable from the roster; the unspent balance is not, and the calculator's
-        // budget needs both (measured: 430.14c spent vs a 487c real total).
-        if (typeof value.medal === "number" && isFinite(value.medal)) { out.medal = value.medal; }
-        // `accuMedal` is accumulated medals EARNED — `UserInfoManager.accuMedal`, the figure the
-        // Profile popup renders in the game's own large-number notation ("487c"). That is the
-        // budget the wave calculator wants: medals already spent are recoverable from the roster's
-        // enhance levels, but only this includes what is still unspent.
-        if (typeof value.accuMedal === "number" && isFinite(value.accuMedal)) {
-            out.accuMedal = value.accuMedal;
+    var own = isAccountRecord(value);
+    if (own) {
+        out.account = out.account || {};
+        ["maxWave", "medal", "accuMedal", "tribe", "rebirthCount"].forEach(function (k) {
+            if (typeof value[k] === "number" && isFinite(value[k])) { out.account[k] = value[k]; }
+        });
+    } else if (typeof value.maxWave === "number" && isFinite(value.maxWave) && value.maxWave > 0) {
+        if (looksLikeOwnUserRecord(value)) {
+            out.guess = out.guess || {};
+            if (out.guess.maxWave == null || value.maxWave > out.guess.maxWave) { out.guess.maxWave = value.maxWave; }
+            ["medal", "accuMedal", "tribe", "rebirthCount"].forEach(function (k) {
+                if (typeof value[k] === "number" && isFinite(value[k])) { out.guess[k] = value[k]; }
+            });
+        } else {
+            // Somebody else's row: recorded once, so the export can say it saw leaderboard data.
+            out.foreignMaxWaveSeen = true;
         }
-        if (typeof value.tribe === "number" && isFinite(value.tribe)) { out.tribe = value.tribe; }
-        if (typeof value.rebirthCount === "number") { out.rebirthCount = value.rebirthCount; }
-    }
-    // Anything with a maxWave that is NOT our own record is recorded once, so the export can say
-    // it saw leaderboard data rather than silently ignoring it.
-    if (typeof value.maxWave === "number" && !looksLikeOwnUserRecord(value)) {
-        out.foreignMaxWaveSeen = true;
     }
     if (Array.isArray(value)) {
         for (var i = 0; i < value.length; i++) { scanForMaxWave(value[i], depth + 1, out); }
         return;
     }
     for (var key in value) {
-        if (!Object.prototype.hasOwnProperty.call(value, key)) { continue; }
+        if (!Object.prototype.hasOwnProperty.call(value, key) || key === "userRank") { continue; }   // see scanForUserRank
         scanForMaxWave(value[key], depth + 1, out);
+    }
+}
+
+// Folds one parsed response into the state. maxWaveSource: "account" (own record) > "ranking" (own ranking row) > "scan".
+function applyAccountScan(state, parsed) {
+    var out = { account: null, guess: null, foreignMaxWaveSeen: false };
+    scanForMaxWave(parsed, 0, out);
+    if (out.foreignMaxWaveSeen) { state.foreignMaxWaveSeen = true; }
+    var FIELDS = ["maxWave", "medal", "accuMedal", "tribe", "rebirthCount"];
+    if (out.account) {
+        FIELDS.forEach(function (k) { if (out.account[k] != null) { state[k] = out.account[k]; } });
+        state.maxWaveSource = "account";
+    } else if (out.guess && state.maxWaveSource !== "account") {
+        FIELDS.forEach(function (k) {
+            if (out.guess[k] == null) { return; }
+            if (k === "maxWave" && (state.maxWaveSource === "ranking" || state.maxWave >= out.guess.maxWave)) { return; }
+            state[k] = out.guess[k];
+        });
+        if (!state.maxWaveSource) { state.maxWaveSource = "scan"; }
+    }
+    var mine = state.ownRank || {};
+    scanForUserRank(parsed, 0, mine);
+    if (mine.maxWave != null) {
+        state.ownRank = mine;
+        if (state.maxWaveSource !== "account") { state.maxWave = mine.maxWave; state.maxWaveSource = "ranking"; }
     }
 }
 
@@ -1165,6 +1238,7 @@ export default {
             accuMedal: null,
             tribe: null,
             rebirthCount: null,
+            maxWaveSource: null,
             foreignMaxWaveSeen: false,
             profileDeco: null   // {state, seenAt, source}: the last /profileDeco/ response's body.state (see findProfileDecoState)
         };
@@ -1178,28 +1252,7 @@ export default {
                 // re-checking the plugin later still finds them.
                 if (efPluginOff("account-fetcher")) { return; }  // setup()'s own literal - PLUGIN_ID lives in installOverlay()
                 try {
-                    var out = {
-                        maxWave: state.maxWave, medal: state.medal, accuMedal: state.accuMedal,
-                        tribe: state.tribe, rebirthCount: state.rebirthCount,
-                        foreignMaxWaveSeen: state.foreignMaxWaveSeen
-                    };
-                    scanForMaxWave(parsed, 0, out);
-                    if (out.maxWave != null && out.maxWave !== state.maxWave) {
-                        state.maxWave = out.maxWave;
-                    }
-                    if (out.medal != null) { state.medal = out.medal; }
-                    if (out.accuMedal != null) { state.accuMedal = out.accuMedal; }
-                    if (out.tribe != null) { state.tribe = out.tribe; }
-                    if (out.rebirthCount != null) { state.rebirthCount = out.rebirthCount; }
-                    if (out.foreignMaxWaveSeen) { state.foreignMaxWaveSeen = true; }
-                    // The explicit `userRank` object outranks the heuristic above whenever it
-                    // appears -- it is the game's own statement of which row is yours.
-                    var mine = state.ownRank || {};
-                    scanForUserRank(parsed, 0, mine);
-                    if (mine.maxWave != null) {
-                        state.ownRank = mine;
-                        state.maxWave = mine.maxWave;
-                    }
+                    applyAccountScan(state, parsed);
                     // NEW 2026-10-15: the game's own /profileDeco/getState (or save) response, decrypted -> the object
                     // ProfileDecoManager.state holds. Two property reads per parse.
                     var deco = findProfileDecoState(parsed);
@@ -1375,8 +1428,13 @@ export default {
                     ? state.questDataManager.goldPerSec : null,
                 favoritePets: buildFavoritePetsExport(state.spiritLandDataManager),
                 maxWave: state.maxWave,
+                // "account" = the newest own record (use this one, also when it is below ownRank) | "ranking" | "scan"
+                maxWaveSource: state.maxWaveSource,
                 // NEW 2026-08-29 — everything the wave calculator previously made the user type.
                 gameplayTotals: buildGameplayTotalsExport(state.buffManager),
+                // NEW 2026-12-21 — the same totals split per buff source, and the Conquest source on its own.
+                gameplayBySource: buildGameplayBySourceExport(state.buffManager),
+                conquest: buildConquestExport(state.buffManager),
                 // NEW 2026-10-15 (live 1.15.82) — profile-frame PlusLv (already inside gameplayTotals.pluslv) + the frames.
                 profileFrames: buildProfileFramesExport(state),
                 // NEW 2026-10-04 — the rebirth screen's team / relics / Guild War and the game's own medal payout.
@@ -1384,7 +1442,7 @@ export default {
                 castleAbilities: buildCastleAbilitiesExport(state.castleDataManager),
                 medal: state.medal,
                 accuMedal: state.accuMedal,
-                // Your own leaderboard row: the authoritative max wave, plus accumulated medals.
+                // Your own leaderboard row. Can be out of date: when maxWaveSource is "account", maxWave / accuMedal above win.
                 ownRank: buildOwnRankExport(state.rankingDataManager) || state.ownRank || null,
                 tribe: state.tribe,
                 rebirthCount: state.rebirthCount,
